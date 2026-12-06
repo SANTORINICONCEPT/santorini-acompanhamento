@@ -185,3 +185,4 @@ figcaption{font-size:12px;color:var(--suave);margin-top:5px;text-align:center}
 .prev img{max-width:100%;max-height:260px;border-radius:12px;margin-top:10px;display:block}
 input[type=file]{width:100%;margin-top:6px;padding:10px;border:1px dashed #C9BFA9;border-radius:10px;background:#FBFAF7}
 #demo-bar[hidden]{display:none!important}
+.link-box>span{flex:1 1 100%}

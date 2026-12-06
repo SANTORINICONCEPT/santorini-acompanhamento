@@ -36,10 +36,13 @@
 
   function resumo(p, apls, bios) {
     const A = [...apls].sort((a, b) => a.data.localeCompare(b.data) || String(a.criado_em || "").localeCompare(String(b.criado_em || "")));
-    const B = [...bios].sort((a, b) => a.data.localeCompare(b.data));
+    const Btodas = [...bios].sort((a, b) => a.data.localeCompare(b.data));
+    const temValores = (b) => b.gordura_pct != null || b.massa_gorda_kg != null || b.massa_magra_kg != null;
+    const B = Btodas.filter(temValores);
+    const bioPendentes = Btodas.filter((b) => !temValores(b));
     const pesos = [];
     A.forEach((a) => a.peso_kg != null && pesos.push({ data: a.data, peso: Number(a.peso_kg) }));
-    B.forEach((b) => b.peso_kg != null && pesos.push({ data: b.data, peso: Number(b.peso_kg) }));
+    Btodas.forEach((b) => b.peso_kg != null && pesos.push({ data: b.data, peso: Number(b.peso_kg) }));
     pesos.sort((a, b) => a.data.localeCompare(b.data));
     const pesoIni = p.peso_inicial != null ? Number(p.peso_inicial) : pesos[0] ? pesos[0].peso : null;
     const pesoAtual = pesos.length ? pesos[pesos.length - 1].peso : pesoIni;
@@ -67,8 +70,9 @@
     else { const mod = recentes.find((a) => a.intensidade === "moderado" && (a.efeitos || []).length); if (mod) alertas.push({ t: "a", txt: `Efeito moderado em ${fmtD(mod.data)}: ${mod.efeitos.join(", ")}` }); }
     const ult4 = pesos.filter((x) => diasEntre(x.data, hoje()) <= 28);
     if (ult4.length >= 3 && ult4[ult4.length - 1].peso >= ult4[0].peso && A.length >= 4) alertas.push({ t: "a", txt: "Peso parado ou subindo nas últimas 4 semanas" });
-    if (!B.length && A.length >= 4) alertas.push({ t: "a", txt: "Sem bioimpedância registrada" });
-    return { A, B, pesos, pesoIni, pesoAtual, perdido, perdidoPct, ultApl, doseAtual, proxima, diasSem, comp, ultBio, alertas };
+    if (bioPendentes.length) alertas.push({ t: "a", txt: `Bioimpedância enviada por foto aguardando valores (${bioPendentes.length})` });
+    if (!Btodas.length && A.length >= 4) alertas.push({ t: "a", txt: "Sem bioimpedância registrada" });
+    return { A, B, Btodas, bioPendentes, pesos, pesoIni, pesoAtual, perdido, perdidoPct, ultApl, doseAtual, proxima, diasSem, comp, ultBio, alertas };
   }
 
   /* ------------------------------------------------------------ camada de dados */
@@ -99,9 +103,19 @@
       async aplicacoes(pid) { let q = sb.from("aplicacoes").select("*").order("data"); if (pid) q = q.eq("paciente_id", pid); return ok(await q); },
       async bios(pid) { let q = sb.from("bioimpedancias").select("*").order("data"); if (pid) q = q.eq("paciente_id", pid); return ok(await q); },
       async addAplicacao(a) { return ok(await sb.from("aplicacoes").insert(a).select().single()); },
-      async addBio(b) { return ok(await sb.from("bioimpedancias").insert(b).select().single()); },
+      async addBio(b, blob) {
+        let foto_caminho = null;
+        if (blob) { foto_caminho = `${b.paciente_id}/bio-${uid()}.jpg`; ok(await sb.storage.from("fotos").upload(foto_caminho, blob, { contentType: "image/jpeg", upsert: false })); }
+        try { return ok(await sb.from("bioimpedancias").insert({ ...b, foto_caminho }).select().single()); }
+        catch (e) { if (foto_caminho) await sb.storage.from("fotos").remove([foto_caminho]); throw e; }
+      },
+      async editBio(id, campos) { return ok(await sb.from("bioimpedancias").update(campos).eq("id", id).select().single()); },
       async delAplicacao(id) { ok(await sb.from("aplicacoes").delete().eq("id", id)); },
-      async delBio(id) { ok(await sb.from("bioimpedancias").delete().eq("id", id)); },
+      async delBio(id) {
+        const r = ok(await sb.from("bioimpedancias").select("foto_caminho").eq("id", id).maybeSingle());
+        ok(await sb.from("bioimpedancias").delete().eq("id", id));
+        if (r && r.foto_caminho) await sb.storage.from("fotos").remove([r.foto_caminho]);
+      },
       async fotos(pid) { return ok(await sb.from("fotos").select("*").eq("paciente_id", pid).order("data")); },
       async addFoto(f, blob) {
         const caminho = `${f.paciente_id}/${uid()}.jpg`;
@@ -148,7 +162,13 @@
       async aplicacoes(pid) { return clone(db.aplicacoes.filter((a) => !pid || a.paciente_id === pid)); },
       async bios(pid) { return clone(db.bios.filter((a) => !pid || a.paciente_id === pid)); },
       async addAplicacao(a) { const n = { ...a, id: uid(), criado_em: new Date().toISOString() }; db.aplicacoes.push(n); save(); return n; },
-      async addBio(b) { const n = { ...b, id: uid(), criado_em: new Date().toISOString() }; db.bios.push(n); save(); return n; },
+      async addBio(b, blob) {
+        const foto_caminho = blob ? await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); }) : null;
+        const n = { ...b, foto_caminho, id: uid(), criado_em: new Date().toISOString() }; db.bios.push(n);
+        try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { db.bios.pop(); throw new Error("Sem espaço no navegador para a demonstração"); }
+        return n;
+      },
+      async editBio(id, campos) { const i = db.bios.findIndex((x) => x.id === id); db.bios[i] = { ...db.bios[i], ...campos }; save(); return clone(db.bios[i]); },
       async delAplicacao(id) { db.aplicacoes = db.aplicacoes.filter((a) => a.id !== id); save(); },
       async delBio(id) { db.bios = db.bios.filter((a) => a.id !== id); save(); },
       async fotos(pid) { return clone((db.fotos || []).filter((f) => f.paciente_id === pid)); },
@@ -476,7 +496,7 @@
   function historicoHTML(R, podeApagar) {
     const itens = [
       ...R.A.map((a) => ({ k: "a", data: a.data, o: a })),
-      ...R.B.map((b) => ({ k: "b", data: b.data, o: b })),
+      ...R.Btodas.map((b) => ({ k: "b", data: b.data, o: b })),
     ].sort((x, y) => y.data.localeCompare(x.data) || (x.k === "b" ? -1 : 1));
     if (!itens.length) return `<div class="vazio">Nenhum registro ainda.</div>`;
     return `<ul class="hist">${itens.map(({ k, o }) => {
@@ -489,7 +509,11 @@
           <div class="linha2">${o.fome != null ? `Fome ${esc(o.fome)}/10` : ""}${o.saciedade != null ? ` · Saciedade ${esc(o.saciedade)}/10` : ""}${o.intensidade ? ` · efeitos ${esc(o.intensidade)}s` : ""}</div>
           ${ef ? `<div>${ef}</div>` : ""}${o.obs ? `<div class="linha2">“${esc(o.obs)}”</div>` : ""}</div>${del}</li>`;
       }
-      return `<li>${dia}<div class="info"><div class="linha1">Bioimpedância · ${esc(n1(o.peso_kg))} kg</div>
+      const semValores = o.gordura_pct == null && o.massa_gorda_kg == null && o.massa_magra_kg == null;
+      const botoesBio = `${o.foto_caminho ? `<button class="btn btn-sec btn-peq" data-a="ver-bio" data-id="${esc(o.id)}">Ver relatório</button>` : ""}${o.foto_caminho && (S.equipe || semValores) ? ` <button class="btn btn-sec btn-peq" data-a="edit-bio" data-id="${esc(o.id)}">${semValores ? "Preencher valores" : "Corrigir valores"}</button>` : ""}`;
+      return `<li>${dia}<div class="info"><div class="linha1">Bioimpedância${o.peso_kg != null ? ` · ${esc(n1(o.peso_kg))} kg` : ""}${o.foto_caminho ? ` <span class="chip">por foto</span>` : ""}</div>
+        ${semValores ? `<div class="linha2">${S.equipe ? "Relatório enviado por foto. Abra e preencha os valores." : "Relatório enviado. A equipe vai lançar os valores."}</div>` : ""}
+        ${botoesBio ? `<div style="margin-top:6px">${botoesBio}</div>` : ""}
         <div class="linha2">${o.gordura_pct != null ? `Gordura ${esc(n1(o.gordura_pct))}%` : ""}${gordKg(o) != null ? ` · Massa gorda ${esc(n1(gordKg(o)))} kg` : ""}${magraKg(o) != null ? ` · Massa magra ${esc(n1(magraKg(o)))} kg` : ""}${o.massa_muscular_kg != null ? ` · Músculo ${esc(n1(o.massa_muscular_kg))} kg` : ""}${o.gordura_visceral != null ? ` · Visceral ${esc(n1(o.gordura_visceral))}` : ""}</div>
         ${o.obs ? `<div class="linha2">“${esc(o.obs)}”</div>` : ""}</div>${del}</li>`;
     }).join("")}</ul>`;
@@ -561,34 +585,72 @@
     };
   }
 
-  function formBio(pid, recarregar) {
-    abrirModal(`<h2>Registrar bioimpedância</h2>
-      <p class="nota" style="margin-top:4px">Copie os valores do relatório da bioimpedância. Se não tiver algum, deixe em branco.</p>
+  async function verRelatorio(bio) {
+    const urls = await api.urlsFotos([{ caminho: bio.foto_caminho }]);
+    const u = urls[bio.foto_caminho];
+    abrirModal(`<h2>Relatório · ${esc(fmtD(bio.data))}</h2>${u ? `<img class="foto-grande" src="${esc(u)}" alt="Relatório de bioimpedância">` : `<p class="erro">Não foi possível abrir a foto.</p>`}<div class="form-acoes"><button class="btn btn-sec" data-fechar>Fechar</button></div>`);
+  }
+
+  async function formBio(pid, recarregar, bio) {
+    const edit = !!bio;
+    const v = (k) => (bio && bio[k] != null ? esc(bio[k]) : "");
+    let fotoUrl = null;
+    if (edit && bio.foto_caminho) { try { fotoUrl = (await api.urlsFotos([{ caminho: bio.foto_caminho }]))[bio.foto_caminho]; } catch (e) {} }
+    abrirModal(`<h2>${edit ? "Valores da bioimpedância" : "Registrar bioimpedância"}</h2>
+      ${edit ? "" : `<nav class="abas" style="margin:12px 0 4px"><button type="button" class="on" data-modo="foto">Enviar foto do relatório</button><button type="button" data-modo="digitar">Digitar valores</button></nav>`}
+      ${fotoUrl ? `<img class="foto-grande" src="${esc(fotoUrl)}" alt="Relatório de bioimpedância" style="max-height:45vh">` : ""}
       <form id="f-bio">
-        <div class="grid2">
-          <label class="f">Data<input type="date" name="data" value="${hoje()}" max="${hoje()}" required></label>
-          <label class="f">Peso (kg)<input type="number" name="peso_kg" step="0.1" min="30" max="350" inputmode="decimal" required></label>
-          <label class="f">Gordura corporal (%)<input type="number" name="gordura_pct" step="0.1" min="3" max="75" inputmode="decimal"></label>
-          <label class="f">Massa gorda (kg)<input type="number" name="massa_gorda_kg" step="0.1" min="1" max="250" inputmode="decimal"></label>
-          <label class="f">Massa magra (kg)<input type="number" name="massa_magra_kg" step="0.1" min="10" max="200" inputmode="decimal"></label>
-          <label class="f">Massa muscular (kg)<input type="number" name="massa_muscular_kg" step="0.1" min="5" max="150" inputmode="decimal"></label>
-          <label class="f">Gordura visceral<input type="number" name="gordura_visceral" step="0.5" min="1" max="60" inputmode="decimal"></label>
-          <label class="f">Água corporal (%)<input type="number" name="agua_pct" step="0.1" min="20" max="80" inputmode="decimal"></label>
+        <div id="bloco-foto" ${edit ? "hidden" : ""}>
+          <p class="nota" style="margin-top:4px">Tire uma foto do relatório impresso ou faça um print do app da balança. A equipe confere e lança os valores para você.</p>
+          <label class="f">Foto do relatório<input type="file" name="arq" accept="image/*"></label>
+          <div id="prev-bio" class="prev"></div>
         </div>
-        <label class="f">Observações <small>opcional</small><textarea name="obs" maxlength="600"></textarea></label>
+        <label class="f">Data<input type="date" name="data" value="${v("data") || hoje()}" max="${hoje()}" required></label>
+        <div id="bloco-valores" ${edit ? "" : "hidden"}>
+          ${edit ? "" : `<p class="nota" style="margin-top:8px">Copie os valores do relatório. Se não tiver algum, deixe em branco.</p>`}
+          <div class="grid2">
+            <label class="f">Peso (kg)<input type="number" name="peso_kg" step="0.1" min="30" max="350" inputmode="decimal" value="${v("peso_kg")}"></label>
+            <label class="f">Gordura corporal (%)<input type="number" name="gordura_pct" step="0.1" min="3" max="75" inputmode="decimal" value="${v("gordura_pct")}"></label>
+            <label class="f">Massa gorda (kg)<input type="number" name="massa_gorda_kg" step="0.1" min="1" max="250" inputmode="decimal" value="${v("massa_gorda_kg")}"></label>
+            <label class="f">Massa magra (kg)<input type="number" name="massa_magra_kg" step="0.1" min="10" max="200" inputmode="decimal" value="${v("massa_magra_kg")}"></label>
+            <label class="f">Massa muscular (kg)<input type="number" name="massa_muscular_kg" step="0.1" min="5" max="150" inputmode="decimal" value="${v("massa_muscular_kg")}"></label>
+            <label class="f">Gordura visceral<input type="number" name="gordura_visceral" step="0.5" min="1" max="60" inputmode="decimal" value="${v("gordura_visceral")}"></label>
+            <label class="f">Água corporal (%)<input type="number" name="agua_pct" step="0.1" min="20" max="80" inputmode="decimal" value="${v("agua_pct")}"></label>
+          </div>
+        </div>
+        <label class="f">Observações <small>opcional</small><textarea name="obs" maxlength="600">${v("obs")}</textarea></label>
         <p class="erro" id="bio-erro" hidden></p>
-        <div class="form-acoes"><button type="button" class="btn btn-sec" data-fechar>Cancelar</button><button class="btn btn-pri" type="submit">Salvar</button></div>
+        <div class="form-acoes"><button type="button" class="btn btn-sec" data-fechar>Cancelar</button><button class="btn btn-pri" type="submit">${edit ? "Salvar valores" : "Enviar"}</button></div>
       </form>`);
     const f = document.getElementById("f-bio");
+    let modo = edit ? "digitar" : "foto", blob = null;
+    modalBody.querySelectorAll("[data-modo]").forEach((b) => (b.onclick = () => {
+      modo = b.dataset.modo;
+      modalBody.querySelectorAll("[data-modo]").forEach((x) => x.classList.toggle("on", x === b));
+      document.getElementById("bloco-foto").hidden = modo !== "foto";
+      document.getElementById("bloco-valores").hidden = modo !== "digitar";
+    }));
+    if (!edit) f.arq.onchange = async () => {
+      const prev = document.getElementById("prev-bio"); prev.textContent = ""; blob = null;
+      const file = f.arq.files[0]; if (!file) return;
+      try { blob = await prepararFoto(file); const img = document.createElement("img"); img.src = URL.createObjectURL(blob); prev.appendChild(img); }
+      catch (e) { const er = document.getElementById("bio-erro"); er.textContent = "Não conseguimos abrir esta imagem. Tente outra foto."; er.hidden = false; }
+    };
     f.onsubmit = async (ev) => {
       ev.preventDefault();
       const g = (n) => num(String(f[n].value).replace(",", "."));
       const err = document.getElementById("bio-erro"); err.hidden = true;
-      const b = { paciente_id: pid, data: f.data.value, peso_kg: g("peso_kg"), gordura_pct: g("gordura_pct"), massa_gorda_kg: g("massa_gorda_kg"), massa_magra_kg: g("massa_magra_kg"), massa_muscular_kg: g("massa_muscular_kg"), gordura_visceral: g("gordura_visceral"), agua_pct: g("agua_pct"), obs: f.obs.value.trim() || null };
-      if (b.gordura_pct == null && b.massa_gorda_kg == null && b.massa_magra_kg == null) { err.textContent = "Preencha pelo menos o % de gordura, a massa gorda ou a massa magra."; err.hidden = false; return; }
-      const btn = f.querySelector("button[type=submit]"); btn.disabled = true;
-      try { await api.addBio(b); modal.close(); toast("Bioimpedância registrada ✓"); recarregar(); }
-      catch (e) { console.error(e); err.textContent = "Não foi possível salvar. Tente de novo."; err.hidden = false; btn.disabled = false; }
+      const valores = { data: f.data.value, peso_kg: g("peso_kg"), gordura_pct: g("gordura_pct"), massa_gorda_kg: g("massa_gorda_kg"), massa_magra_kg: g("massa_magra_kg"), massa_muscular_kg: g("massa_muscular_kg"), gordura_visceral: g("gordura_visceral"), agua_pct: g("agua_pct"), obs: f.obs.value.trim() || null };
+      const semValores = valores.gordura_pct == null && valores.massa_gorda_kg == null && valores.massa_magra_kg == null;
+      if (modo === "foto" && !blob) { err.textContent = "Escolha a foto do relatório."; err.hidden = false; return; }
+      if (modo === "digitar" && semValores) { err.textContent = "Preencha pelo menos o % de gordura, a massa gorda ou a massa magra."; err.hidden = false; return; }
+      const btn = f.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Enviando…";
+      try {
+        if (edit) await api.editBio(bio.id, valores);
+        else if (modo === "foto") await api.addBio({ paciente_id: pid, data: valores.data, obs: valores.obs }, blob);
+        else await api.addBio({ paciente_id: pid, ...valores }, null);
+        modal.close(); toast(edit ? "Valores salvos ✓" : modo === "foto" ? "Relatório enviado ✓" : "Bioimpedância registrada ✓"); recarregar();
+      } catch (e) { console.error(e); err.textContent = (e && e.message && DEMO) ? e.message : "Não foi possível salvar. Tente de novo."; err.hidden = false; btn.disabled = false; btn.textContent = edit ? "Salvar valores" : "Enviar"; }
     };
   }
 
@@ -685,6 +747,7 @@
     if (t.startsWith("Efeito moderado")) return "Efeito moderado";
     if (t.startsWith("Peso parado")) return "Peso estagnado";
     if (t.startsWith("Sem bioimpedância")) return "Sem bio";
+    if (t.startsWith("Bioimpedância enviada por foto")) return "Bio por foto: preencher";
     return t;
   }
 
@@ -754,6 +817,10 @@
         if (a === "aba") { S.aba = el.dataset.v; return rotear(); }
         if (a === "nova-apl") { let dose = ctx.doseSug; if (dose == null && ctx.p) { const R = resumo(ctx.p, await api.aplicacoes(ctx.pid), []); dose = R.doseAtual; } return formAplicacao(ctx.pid, dose, recarregar); }
         if (a === "nova-bio") return formBio(ctx.pid, recarregar);
+        if (a === "ver-bio" || a === "edit-bio") {
+          const bio = (await api.bios(ctx.pid)).find((x) => x.id === el.dataset.id); if (!bio) return;
+          return a === "ver-bio" ? verRelatorio(bio) : formBio(ctx.pid, recarregar, bio);
+        }
         if (a === "novo-pac") return formPaciente(null, (salvo) => { S.pid = salvo.id; rotear(); });
         if (a === "editar-pac") return formPaciente(ctx.p, () => rotear());
         if (a === "backup") return baixarBackup(el);

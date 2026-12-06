@@ -246,3 +246,7 @@ create policy fotos_obj_insere on storage.objects for insert to authenticated
 drop policy if exists fotos_obj_apaga on storage.objects;
 create policy fotos_obj_apaga on storage.objects for delete to authenticated
   using (bucket_id = 'fotos' and (public.is_equipe() or (storage.foldername(name))[1] = public.meu_paciente_id()::text));
+
+-- Bioimpedância enviada por foto do relatório (a equipe lança os valores depois)
+alter table public.bioimpedancias alter column peso_kg drop not null;
+alter table public.bioimpedancias add column if not exists foto_caminho text;
